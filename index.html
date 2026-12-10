@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Free Face Analysis and Rating - No Signup | Orify</title>
+  <meta name="description" content="Free face analysis with symmetry, proportions, jaw, and skin scores. No signup, no paywall. Your photo never leaves your device.">
+  <link rel="canonical" href="https://YOURDOMAIN.com/">
+  <meta name="robots" content="index, follow">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Free Face Analysis - No Signup | Orify">
+  <meta property="og:description" content="Free face analysis. No paywall. Your photo never leaves your device.">
+  <meta property="og:url" content="https://YOURDOMAIN.com/">
+  <meta name="twitter:card" content="summary">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebApplication",
+    "name": "Orify",
+    "applicationCategory": "LifestyleApplication",
+    "operatingSystem": "Any",
+    "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+  }
+  </script>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <h1>Orify</h1>
+  <p>Free face analysis. No signup. Your photo never leaves your device.</p>
+
+  <div id="genderRow">
+    <button class="gbtn active" data-g="male">Male</button>
+    <button class="gbtn" data-g="female">Female</button>
+  </div>
+
+  <div id="wrap">
+    <img id="frame" alt="Your photo">
+    <div id="scanline"></div>
+  </div>
+  <div id="status"></div>
+  <div id="score"></div>
+  <button id="reportBtn" hidden>View Full Report</button>
+
+  <div id="report" hidden>
+    <div class="card">
+      <h2>Your Report</h2>
+      <div id="details"></div>
+      <button id="closeReport">Close</button>
+    </div>
+  </div>
+
+  <div id="guide" hidden>
+    <div class="card">
+      <h2>Before you scan</h2>
+      <ul>
+        <li>Look straight at the camera, chin level</li>
+        <li>Phone at eye level, arm's length away</li>
+        <li>Face a window, soft light from the front</li>
+        <li>Neutral face, hair off the forehead</li>
+        <li>No glasses, hat, or filters</li>
+      </ul>
+      <button id="guideOk">Got it, choose photo</button>
+    </div>
+  </div>
+
+  <input type="file" id="picker" accept="image/*" hidden>
+  <button id="scanBtn">Start Scan</button>
+
+  <script type="module" src="face.js"></script>
+  <section id="faq">
+  <h2>Free Face Analysis FAQ</h2>
+  <h3>Is Orify really free?</h3>
+  <p>Yes. No signup, no paywall, and the full report is free.</p>
+  <h3>Is my photo uploaded?</h3>
+  <p>No. The analysis runs in your browser, and your photo never leaves your device.</p>
+  <h3>How accurate is it?</h3>
+  <p>It measures symmetry, proportions, features, and skin from one photo. Angle and lighting change the scores, and beauty is subjective, so treat it as a fun guide, not a verdict.</p>
+</section>
+<footer><a href="privacy.html">Privacy Policy</a></footer>
+
+  <script type="module" src="face.js"></script>
+  <script src="analysis.js"></script>
+  <script src="script.js"></script>
+  <script src="extras.js"></script>
+  <script src="v2.js"></script>
+  <script src="v3.js"></script>
+</body>
+</html>
+</body>
+</html>
