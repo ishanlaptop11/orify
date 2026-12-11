@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Height Predictor: How Tall Will I Be? Free for Men and Women | Orify</title>
+  <meta name="description" content="Free height predictor for boys, girls, men and women. Enter your age, height and parents' heights to estimate adult height and compare it with 128 countries.">
+  <link rel="canonical" href="https://YOURDOMAIN.com/height.html">
+  <meta name="robots" content="index, follow">
+  <style>
+    [hidden] { display: none !important; }
+    body { margin: 0; background: #0a0a0f; color: #d1d5db; font-family: system-ui, sans-serif; line-height: 1.6; padding: 20px; }
+    main { max-width: 520px; margin: 0 auto; }
+    h1 { color: #fff; margin: 8px 0; }
+    h2, h3 { color: #fff; }
+    a { color: #8b5cf6; }
+    .card { background: #14141c; border: 1px solid #26262f; border-radius: 16px; padding: 18px; margin: 16px 0; }
+    .big-card { border-color: #8b5cf6; text-align: center; }
+    .label { color: #9ca3af; }
+    .big { font-size: 2.6rem; font-weight: 700; color: #fff; }
+    .sub, .range { color: #22d3ee; }
+    .small { font-size: 0.85rem; color: #9ca3af; }
+    .row { margin-bottom: 14px; }
+    label { display: block; margin-bottom: 4px; color: #d1d5db; }
+    label small { color: #6b7280; }
+    input, select { width: 100%; box-sizing: border-box; padding: 12px; border-radius: 10px; border: 1px solid #333344; background: #0a0a0f; color: #fff; font-size: 1rem; }
+    button { padding: 12px 24px; border: none; border-radius: 999px; background: #8b5cf6; color: #fff; font-size: 1rem; cursor: pointer; }
+    #go { width: 100%; margin-top: 6px; }
+    .seg { display: flex; gap: 10px; }
+    .sbtn { flex: 1; background: transparent; border: 2px solid #8b5cf6; }
+    .sbtn.active { background: #8b5cf6; }
+    #msg { color: #f87171; min-height: 20px; }
+    .bar { height: 8px; background: #26262f; border-radius: 4px; overflow: hidden; margin: 8px 0; }
+    .fill { height: 100%; background: #8b5cf6; }
+    .scroll { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: 6px; border-bottom: 1px solid #26262f; }
+    ul { padding-left: 20px; }
+  </style>
+</head>
+<body>
+<main>
+  <p><a href="index.html">Free face analysis</a></p>
+  <h1>Height Predictor: How Tall Will I Be?</h1>
+  <p>Free for boys, girls, men and women. Enter your details and see your estimated adult height and how you compare in 128 countries. Everything is calculated in your browser, and nothing is stored.</p>
+
+  <div class="card">
+    <div class="row"><label>I am</label>
+      <div class="seg"><button type="button" class="sbtn active" data-s="male">Male</button><button type="button" class="sbtn" data-s="female">Female</button></div>
+    </div>
+    <div class="row"><label for="age">Age (years)</label><input id="age" type="number" min="2" max="99" inputmode="decimal" placeholder="17"></div>
+    <div class="row"><label for="country">Country</label><select id="country"></select></div>
+    <div class="row" id="contRow" hidden><label for="continent">Continent</label><select id="continent"></select></div>
+    <div class="row"><label for="curH">Your height now</label><input id="curH" type="text" placeholder="175 or 5'9"></div>
+    <div class="row"><label for="fatH">Father's height <small>(needed if you are still growing)</small></label><input id="fatH" type="text" placeholder="178 or 5'10"></div>
+    <div class="row"><label for="motH">Mother's height <small>(needed if you are still growing)</small></label><input id="motH" type="text" placeholder="162 or 5'4"></div>
+    <button id="go" type="button">Predict my height</button>
+    <div id="msg"></div>
+  </div>
+
+  <div id="result" hidden></div>
+
+  <h2>How the height predictor works</h2>
+  <p>If you are still growing, the calculator uses the standard parent-based method doctors use: add your father's and mother's heights, adjust for your sex using the real male and female height gap in your country, and divide by two. Most people end up within about 8.5 cm of this target. If you have finished or nearly finished growing, it uses your current height instead.</p>
+
+  <h2>Frequently asked questions</h2>
+  <h3>How accurate is a height predictor?</h3>
+  <p>A family-based estimate is a guide, not a promise. Nutrition, health and the timing of puberty all matter, and results can differ by about 8 cm either way.</p>
+  <h3>When do people stop growing?</h3>
+  <p>Most girls reach their adult height between 14 and 16 and most boys between 16 and 18. Some boys grow a little into their early twenties, usually an inch or less.</p>
+  <h3>Can stretching make me taller?</h3>
+  <p>Not after your growth plates have closed. Better posture and measuring in the morning can make a difference of roughly 1 to 2 cm, because slouching hides height and your spine compresses a little during the day. That is not new bone growth.</p>
+  <h3>Why does the calculator ask for my country?</h3>
+  <p>To compare you with people your age in your country and to use your country's real male and female height gap.</p>
+  <h3>Is my information stored?</h3>
+  <p>No. The calculation runs in your browser.</p>
+
+  <h2>Average height by country</h2>
+  <p>Measured average height of men and women aged 18 to 25. Sorted by men's height.</p>
+  <select id="tblCont"></select>
+  <div class="scroll"><table id="tbl"></table></div>
+
+  <h2>Sources</h2>
+  <p class="small">Country figures are from the NCD Risk Factor Collaboration (2022 analysis), compiled by Disabled World and rounded to 1 cm. The list covers 128 countries, so some large countries are missing. The continent and world averages are simple averages of the listed countries. Within-country spread is assumed at about 7 cm for men and 6.5 cm for women. Last updated December 2026.<br>
+  <a href="https://elifesciences.org/articles/13410" target="_blank" rel="noopener">A century of trends in adult human height (eLife)</a> ·
+  <a href="https://www.disabled-world.com/calculators-charts/height-chart.php" target="_blank" rel="noopener">Global height chart</a> ·
+  <a href="https://www.msdmanuals.com/medical-calculators/heightpotential.htm" target="_blank" rel="noopener">Midparental height calculator</a> ·
+  <a href="https://www.hss.edu/health-library/move-better/pediatrics-is-it-possible-to-predict-height" target="_blank" rel="noopener">Growth plates and height</a> ·
+  <a href="https://archive.rsna.org/2003/3103199.html" target="_blank" rel="noopener">Daily height variation</a></p>
+  <p class="small"><a href="privacy.html">Privacy Policy</a></p>
+</main>
+<script src="heightdata.js"></script>
+<script src="height.js"></script>
+</body>
+</html>
