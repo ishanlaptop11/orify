@@ -14,8 +14,14 @@ async function init() {
 const ready = init();
 
 window.FACE_TESS = FaceLandmarker.FACE_LANDMARKS_TESSELATION;
+window.FACE_OVERRIDE = null;
 
 window.detectFace = async function (img) {
+  if (window.FACE_OVERRIDE) {
+    const f = window.FACE_OVERRIDE;
+    window.FACE_OVERRIDE = null;
+    return f;
+  }
   try {
     await ready;
     const result = still.detect(img);
@@ -40,6 +46,7 @@ window.startLive = async function () {
 
 window.detectLive = function (el, ts) {
   try {
+    if (!live) return null;
     const r = live.detectForVideo(el, ts);
     if (!r.faceLandmarks || !r.faceLandmarks.length) return null;
     const m = r.facialTransformationMatrixes && r.facialTransformationMatrixes[0];
