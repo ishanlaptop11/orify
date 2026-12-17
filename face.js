@@ -27,7 +27,13 @@ function getFileset() {
 function getStill() {
   if (!stillP) {
     stillP = getFileset()
-      .then(fs => FaceLandmarker.createFromOptions(fs, { baseOptions: { modelAssetPath: MODEL }, runningMode: "IMAGE", numFaces: 1 }))
+      .then(fs => FaceLandmarker.createFromOptions(fs, {
+        baseOptions: { modelAssetPath: MODEL },
+        runningMode: "IMAGE",
+        numFaces: 1,
+        minFaceDetectionConfidence: 0.3,
+        minFacePresenceConfidence: 0.3
+      }))
       .catch(e => { stillP = null; throw e; });
   }
   return stillP;
@@ -47,14 +53,83 @@ function getLive() {
   return liveP;
 }
 
+// ---------- reliable photo detection ----------
+// 1. The photo is drawn onto a canvas first (at most 1600 px wide). Browsers draw photos upright
+//    and a huge phone photo can fail to load as a texture, so this avoids both problems.
+// 2. Detect on a 960 px copy (then a 480 px copy if nothing is found).
+// 3. Crop around the face and detect again for finer landmarks. Repeat once. If the first guess was off,
+//    the crop still contains the real face, so the result moves onto it.
+const srcSize = s => [s.naturalWidth || s.videoWidth || s.width, s.naturalHeight || s.videoHeight || s.height];
+
+function toCanvas(src, maxSide) {
+  const sz = srcSize(src);
+  const s = Math.min(1, maxSide / Math.max(sz[0], sz[1]));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(sz[0] * s));
+  c.height = Math.max(1, Math.round(sz[1] * s));
+  c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+  return c;
+}
+function cropCanvas(big, x0, y0, cw, ch, maxSide) {
+  const s = Math.min(1, maxSide / Math.max(cw, ch));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(cw * s));
+  c.height = Math.max(1, Math.round(ch * s));
+  c.getContext('2d').drawImage(big, x0, y0, cw, ch, 0, 0, c.width, c.height);
+  return c;
+}
+function bboxOf(f) {
+  let x0 = 1, x1 = 0, y0 = 1, y1 = 0;
+  for (const p of f) {
+    if (p.x < x0) x0 = p.x; if (p.x > x1) x1 = p.x;
+    if (p.y < y0) y0 = p.y; if (p.y > y1) y1 = p.y;
+  }
+  return { x0: x0, x1: x1, y0: y0, y1: y1 };
+}
+const DRIFT_KEYS = [1, 10, 33, 61, 133, 152, 234, 263, 291, 362, 454];
+
+function detectRobust(lm, src) {
+  const big = toCanvas(src, 1600);
+  let first = null;
+  for (const side of [960, 480]) {
+    const r = lm.detect(toCanvas(big, side));
+    if (r.faceLandmarks.length) { first = r.faceLandmarks[0]; break; }
+  }
+  if (!first) return null;
+  const W = big.width, H = big.height;
+  let f = first;
+  for (let it = 0; it < 2; it++) {
+    const b = bboxOf(f);
+    const cx = (b.x0 + b.x1) / 2 * W, cy = (b.y0 + b.y1) / 2 * H;
+    const half = 0.75 * Math.max((b.x1 - b.x0) * W, (b.y1 - b.y0) * H);
+    const x0 = Math.max(0, cx - half), y0 = Math.max(0, cy - half);
+    const x1 = Math.min(W, cx + half), y1 = Math.min(H, cy + half);
+    const cw = x1 - x0, ch = y1 - y0;
+    if (cw < 32 || ch < 32) break;
+    let r = null;
+    try { r = lm.detect(cropCanvas(big, x0, y0, cw, ch, 640)); } catch (e) { r = null; }
+    if (!r || !r.faceLandmarks.length) break;
+    const g = r.faceLandmarks[0].map(p => ({ x: (x0 + p.x * cw) / W, y: (y0 + p.y * ch) / H, z: p.z * (cw / W) }));
+    const fw = Math.max(1, Math.abs(f[454].x - f[234].x) * W);
+    let d = 0;
+    DRIFT_KEYS.forEach(i => { d += Math.hypot((f[i].x - g[i].x) * W, (f[i].y - g[i].y) * H); });
+    window.FACE_DRIFT = d / DRIFT_KEYS.length / fw;   // how far the last refinement moved the face
+    f = g;
+    if (window.FACE_DRIFT < 0.03) break;
+  }
+  return f;
+}
+
 window.FACE_TESS = FaceLandmarker.FACE_LANDMARKS_TESSELATION;
 window.FACE_OVERRIDE = null;
 window.FACE_ERROR = '';
+window.FACE_DRIFT = null;
 
 // Start downloading the model in the background (called on the first tap, not on page load).
 window.warmFace = function () { getStill().catch(() => {}); };
 
 window.detectFace = async function (img) {
+  window.FACE_DRIFT = null;
   if (window.FACE_OVERRIDE) {
     const f = window.FACE_OVERRIDE;
     window.FACE_OVERRIDE = null;
@@ -71,8 +146,7 @@ window.detectFace = async function (img) {
     return null;
   }
   try {
-    const result = lm.detect(img);
-    return result.faceLandmarks.length ? result.faceLandmarks[0] : null;
+    return detectRobust(lm, img);
   } catch (e) {
     console.error(e);
     return null;

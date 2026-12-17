@@ -403,7 +403,8 @@
     const stop = () => {
       alive = false;
       cancelAnimationFrame(raf);
-      document.removeEventListener('visibilitychange', onHide);
+           document.removeEventListener('visibilitychange', onHide);
+      window.LIVE_CB = null;
       if (stream) stream.getTracks().forEach(t => t.stop());
       o.remove();
     };
@@ -450,6 +451,13 @@
       c.toBlob(blob => {
         if (!blob) { done = false; return; }
         const file = new File([blob], 'camera.jpg', { type: 'image/jpeg' });
+        if (window.LIVE_CB) {
+          const cb = window.LIVE_CB;
+          window.LIVE_CB = null;
+          stop();
+          cb(file, med, kept.length);
+          return;
+        }
         const dt = new DataTransfer();
         dt.items.add(file);
         const pk = $('picker');
@@ -589,6 +597,6 @@
       e.target.textContent = 'Cleared';
     }
   });
-
+  window.openLive = openLive;
   window.__t = window.__TEST__ ? { poseFromMatrix, medianFace, trimSamples, snap, median, cdf, typ, up, down, toScore, alignCheck, lightCheck, openLive, camError, reportFileHTML, calStatus } : undefined;
 })();
