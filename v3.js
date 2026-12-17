@@ -1,6 +1,8 @@
 // v3.js - age gate, camera, compare, glow-up plan, history, share card.
 // Load LAST (after v2.js).
 (function () {
+  if (window.__ORIFY_V3) return;
+  window.__ORIFY_V3 = true;
   const $ = id => document.getElementById(id);
 
   const st = document.createElement('style');

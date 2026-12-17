@@ -43,7 +43,12 @@
     <button id="run">Run</button>
     <div id="prog" class="small"></div>
   </div>
-
+  <div class="card">
+    <h2>Or: build from scans collected on your phone</h2>
+    <p class="small">On the live site, add <b>?dev&amp;cal</b> to the end of the web address, scan people with the camera (with their permission), then tap <b>Copy data</b> in each report and paste it here. Scans are sorted by the Male or Female button chosen at scan time. This is the best data, because it is measured exactly the way the app works.</p>
+    <textarea id="pasteData" placeholder="Paste the copied data here"></textarea>
+    <button id="buildPaste">Build cal.js from pasted data</button>
+  </div>
   <div id="out"></div>
 </main>
 
@@ -128,8 +133,7 @@ function show(M, F, stM, stF, ratings) {
     ' (no face ' + M.skipped.noFace + ', head turned ' + M.skipped.pose + ', unreadable ' + M.skipped.bad + ')<br>' +
     'Female: <b>' + F.rows.length + '</b> used of ' + (F.rows.length + F.skipped.noFace + F.skipped.pose + F.skipped.bad) +
     ' (no face ' + F.skipped.noFace + ', head turned ' + F.skipped.pose + ', unreadable ' + F.skipped.bad + ')</p>' +
-    (enough ? '' : '<p class="warn">You need at least 20 usable photos of each sex (100 or more of each is much better) to build a cal.js.</p>') + '</div>';
-
+       (enough ? '<p>Calibration reliability: <b>' + OM.reliability(M.rows.length, F.rows.length).level + '</b>. ' + OM.reliability(M.rows.length, F.rows.length).text + '</p>' : '<p class="warn">You need at least 20 usable photos of each sex (100 or more of each is much better) to build a cal.js.</p>') + '</div>';
   h += '<div class="card"><h2>Measured values</h2><table><tr><th>Metric</th><th>Male mean (sd)</th><th>Female mean (sd)</th><th>Both</th></tr>';
   OM.KEYS.forEach(k => {
     const p = OM.pool(stM[k], stF[k]);
@@ -141,7 +145,7 @@ function show(M, F, stM, stF, ratings) {
   if (enough) {
     const label = 'calibrated-' + new Date().toISOString().slice(0, 10) + '-n' + (M.rows.length + F.rows.length);
     h += '<div class="card"><h2>New cal.js</h2><p class="small">Replace everything in your cal.js with this text, save, and refresh the scanner.</p>' +
-      '<textarea id="calOut" readonly>' + OM.calText(stM, stF, label) + '</textarea>' +
+      '<textarea id="calOut" readonly>' +OM.calText(stM, stF, label, M.rows.length, F.rows.length) + '</textarea>' +
       '<button id="copyCal">Copy</button></div>';
   }
 
@@ -162,7 +166,21 @@ function show(M, F, stM, stF, ratings) {
   const cb = $('copyCal');
   if (cb) cb.onclick = () => { navigator.clipboard.writeText($('calOut').value).then(() => { cb.textContent = 'Copied'; }); };
 }
-
+function parsePasted(text) {
+  let rows;
+  try { rows = JSON.parse(text.trim().replace(/\]\s*\[/g, ',')); } catch (e) { return { error: 'That text is not valid scan data. Copy it again with the Copy data button.' }; }
+  if (!Array.isArray(rows)) return { error: 'That text is not valid scan data.' };
+  const pick = sx => rows.filter(r => r && r.g === sx && r.m && typeof r.m === 'object').map((r, i) => ({ name: sx + i, m: r.m }));
+  const none = { noFace: 0, pose: 0, bad: 0 };
+  return { M: { rows: pick('male'), skipped: none }, F: { rows: pick('female'), skipped: none } };
+}
+$('buildPaste').onclick = () => {
+  const p = parsePasted($('pasteData').value);
+  if (p.error) { $('prog').textContent = p.error; return; }
+  if (!p.M.rows.length || !p.F.rows.length) { $('prog').textContent = 'The pasted data needs scans of both sexes.'; return; }
+  $('prog').textContent = 'Done.';
+  show(p.M, p.F, OM.statsOf(p.M.rows), OM.statsOf(p.F.rows), new Map());
+};
 $('run').onclick = async () => {
   const fm = Array.from($('fM').files), ff = Array.from($('fF').files);
   if (!fm.length || !ff.length) { $('prog').textContent = 'Choose male photos and female photos first.'; return; }

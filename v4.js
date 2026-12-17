@@ -1,7 +1,9 @@
-// v4.js - percentile (z-score) scoring with PSL, aligned face mesh, live camera with pose check
-// and burst median capture, calibration collector.
-// Load LAST (after v3.js and cal.js).
+// v4.js - percentile (z-score) scoring with PSL, aligned face mesh, live camera with pose check,
+// burst median capture, retake, downloadable report, calibration collector.
+// Load LAST (after v3.js, cal.js and measure.js).
 (function () {
+  if (window.__ORIFY_V4) { console.warn('v4.js was loaded twice. Ignoring the second copy.'); return; }
+  window.__ORIFY_V4 = true;
   const $ = id => document.getElementById(id);
 
   const st = document.createElement('style');
@@ -13,7 +15,11 @@
     .camwrap.ok { outline: 3px solid #22c55e; }
     .camwrap.bad { outline: 3px solid #f87171; }
     #camShot.go { background: #22c55e; }
+    .hold { height: 6px; background: #26262f; border-radius: 3px; margin-top: 10px; overflow: hidden; }
+    #holdBar { height: 100%; width: 0; background: #22c55e; }
+    .tips { font-size: 0.8rem; color: #6b7280; margin: 6px 0 0; }
     .psl { color: #9ca3af; font-size: 0.95rem; margin-top: 4px; }
+    #dlBtn, #retakeBtn { background: transparent; border: 2px solid #8b5cf6; }
     #calBox { margin-top: 12px; font-size: 0.85rem; color: #9ca3af; }
     #calBox button { padding: 8px 14px; font-size: 0.85rem; margin: 6px 6px 0 0; }
   `;
@@ -32,25 +38,40 @@
     const s = a.slice().sort((p, q) => p - q), n = s.length;
     return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2;
   }
+  // a frame's landmarks packed into one array (x, y, z for each point)
+  function snap(lm) {
+    const a = new Float32Array(lm.length * 3);
+    for (let i = 0; i < lm.length; i++) { a[i * 3] = lm[i].x; a[i * 3 + 1] = lm[i].y; a[i * 3 + 2] = lm[i].z; }
+    return a;
+  }
   function medianFace(samples) {
-    const n = samples[0].length, out = new Array(n);
+    const n = samples[0].length / 3, out = new Array(n), buf = new Array(samples.length);
     for (let i = 0; i < n; i++) {
-      out[i] = {
-        x: median(samples.map(s => s[i].x)),
-        y: median(samples.map(s => s[i].y)),
-        z: median(samples.map(s => s[i].z))
-      };
+      const o = {};
+      ['x', 'y', 'z'].forEach((k, j) => {
+        for (let s = 0; s < samples.length; s++) buf[s] = samples[s][i * 3 + j];
+        o[k] = median(buf);
+      });
+      out[i] = o;
     }
     return out;
   }
+  // drops frames that moved or blinked: keep frames whose key points stay close to the typical frame
+  const KEYPTS = [1, 10, 33, 61, 152, 263, 291];
+  function trimSamples(samples) {
+    if (samples.length < 10) return samples;
+    const meds = KEYPTS.map(i => [median(samples.map(s => s[i * 3])), median(samples.map(s => s[i * 3 + 1]))]);
+    const dev = samples.map(s => KEYPTS.reduce((t, i, k) => t + Math.hypot(s[i * 3] - meds[k][0], s[i * 3 + 1] - meds[k][1]), 0));
+    const limit = median(dev) * 2.5 + 1e-4;
+    const kept = samples.filter((s, i) => dev[i] <= limit);
+    return kept.length >= 8 ? kept : samples;
+  }
+
   // CAL entries are {mu, sd} or {male:{mu,sd}, female:{mu,sd}}
   const sg = (e, g) => (e.mu === undefined ? e[g] : e);
   const zf = (v, c) => (v - c.mu) / c.sd;
-  // closer to typical is better (average of a normal curve scores 0)
   const typ = (v, c) => clampN((0.8 - Math.abs(zf(v, c))) / 0.6, -3, 1.33);
-  // higher is better, rewarded up to cap standard deviations
   const up = (v, c, cap) => clampN(zf(v, c), -3, cap);
-  // lower is better, rewarded up to cap standard deviations
   const down = (v, c, cap) => clampN(-zf(v, c), -3, cap);
   const toScore = z => clampN(5 + 1.15 * z, 1, 9.5);
   const rng = (e, dec, g) => {
@@ -58,126 +79,51 @@
     return (c.mu - c.sd).toFixed(dec) + ' to ' + (c.mu + c.sd).toFixed(dec);
   };
 
-  // ---------- measurements ----------
-  function asymmetry(face, w, h) {
-    const G = geo(face, w, h);
-    const top = G.P(10), chin = G.P(152);
-    const len = Math.hypot(chin.x - top.x, chin.y - top.y);
-    const ux = (chin.x - top.x) / len, uy = (chin.y - top.y) / len;
-    const nx = -uy, ny = ux;
-    const pairs = [[33,263],[133,362],[61,291],[234,454],[105,334],[205,425],[98,327]];
-    const fw = G.d(234, 454);
-    let total = 0;
-    pairs.forEach(pr => {
-      const a = G.P(pr[0]), b = G.P(pr[1]);
-      const sa = Math.abs((a.x - top.x) * nx + (a.y - top.y) * ny);
-      const sb = Math.abs((b.x - top.x) * nx + (b.y - top.y) * ny);
-      const la = (a.x - top.x) * ux + (a.y - top.y) * uy;
-      const lb = (b.x - top.x) * ux + (b.y - top.y) * uy;
-      total += (Math.abs(sa - sb) + Math.abs(la - lb)) / fw;
-    });
-    return total / pairs.length;
+  function calStatus() {
+    if (!CAL.n) return { level: 'Estimated', text: 'Scoring calibration: estimated, not yet calibrated on real faces.' };
+    const r = OM.reliability(CAL.n.male, CAL.n.female);
+    return { level: r.level, text: 'Scoring calibration: ' + CAL.n.male + ' male and ' + CAL.n.female + ' female faces. Reliability: ' + r.level + '.' };
   }
 
-  function skinMetrics(img, face) {
-    const scale = Math.min(1, 800 / Math.max(img.naturalWidth, img.naturalHeight));
-    const w = Math.round(img.naturalWidth * scale), h = Math.round(img.naturalHeight * scale);
-    const c = document.createElement('canvas');
-    c.width = w; c.height = h;
-    const ctx = c.getContext('2d', { willReadFrequently: true });
-    ctx.drawImage(img, 0, 0, w, h);
-    const faceW = Math.abs(face[454].x - face[234].x) * w;
-    const half = Math.max(10, Math.round(faceW * 0.06)), size = half * 2;
-    if (w < size || h < size) return null;
-    function patch(idx) {
-      const cx = Math.round(face[idx].x * w), cy = Math.round(face[idx].y * h);
-      const x0 = Math.max(0, Math.min(w - size, cx - half));
-      const y0 = Math.max(0, Math.min(h - size, cy - half));
-      const data = ctx.getImageData(x0, y0, size, size).data;
-      const L = new Float32Array(size * size), R = new Float32Array(size * size);
-      let sumL = 0;
-      for (let i = 0; i < size * size; i++) {
-        const r = data[i * 4], g = data[i * 4 + 1], b = data[i * 4 + 2];
-        L[i] = 0.299 * r + 0.587 * g + 0.114 * b;
-        R[i] = r / (r + g + b + 1) * 100;
-        sumL += L[i];
-      }
-      const meanL = sumL / L.length;
-      const hp = [], lp = [], rd = [];
-      for (let y = 2; y < size - 2; y++) {
-        for (let x = 2; x < size - 2; x++) {
-          let s = 0;
-          for (let yy = -2; yy <= 2; yy++) for (let xx = -2; xx <= 2; xx++) s += L[(y + yy) * size + (x + xx)];
-          const m = s / 25;
-          hp.push(L[y * size + x] - m);
-          lp.push(m);
-          rd.push(R[y * size + x]);
-        }
-      }
-      return { mean: meanL, tex: stdev(hp), blotch: stdev(lp) / (meanL || 1), red: stdev(rd) };
-    }
-    const cheeks = [patch(50), patch(280)];
-    const cm = (cheeks[0].mean + cheeks[1].mean) / 2;
-    const fore = patch(151);
-    const ps = cheeks.slice();
-    if (Math.abs(fore.mean - cm) / (cm || 1) < 0.35) ps.push(fore);
-    const mm = k => ps.reduce((s, p) => s + p[k], 0) / ps.length;
-    return { tex: mm('tex'), blotch: mm('blotch'), red: mm('red') };
-  }
-
-  // ---------- scoring ----------
+  // ---------- scoring (measurements come from measure.js, shared with the calibration runner) ----------
   window.analyze = function (face, img, gender) {
     const w = img.naturalWidth, h = img.naturalHeight;
-    const L = levelGeo(face, w, h), G = geo(face, w, h);
-    const tiltOf = (inner, outer) => {
-      const a = L.P(inner), b = L.P(outer);
-      return Math.atan2(a.y - b.y, Math.abs(b.x - a.x)) * 180 / Math.PI;
-    };
-    const tilt = (tiltOf(133, 33) + tiltOf(362, 263)) / 2;
-    const eyeW = (L.d(33, 133) + L.d(362, 263)) / 2;
-    const open = (L.d(159, 145) / L.d(33, 133) + L.d(386, 374) / L.d(362, 263)) / 2;
-    const gap = L.d(133, 362) / eyeW;
-    const jaw = G.d(172, 397) / G.d(234, 454);
-    const midLower = G.d(9, 2) / G.d(2, 152);
-    const icdFace = G.d(133, 362) / G.d(234, 454);
-    const nose = G.d(129, 358);
-    const icdNose = G.d(133, 362) / nose;
-    const lipRatio = G.d(0, 13) / Math.max(1, G.d(14, 17));
-    const mouthNose = G.d(61, 291) / nose;
-    const asym = asymmetry(face, w, h);
-    const sk = skinMetrics(img, face) || { tex: CAL.tex.mu, blotch: CAL.blotch.mu, red: CAL.red.mu };
-    const metrics = { asym: asym, tilt: tilt, open: open, gap: gap, jaw: jaw, midLower: midLower, icdFace: icdFace,
-      icdNose: icdNose, lipRatio: lipRatio, mouthNose: mouthNose, tex: sk.tex, blotch: sk.blotch, red: sk.red };
+    const g = OM.measureGeo(face, img);
+    const sk = OM.measureSkin(face, img) || { tex: CAL.tex.mu, blotch: CAL.blotch.mu, red: CAL.red.mu };
+    const m = Object.assign({}, g, { tex: sk.tex, blotch: sk.blotch, red: sk.red });
+
+    // outlier check: a value this far from typical is more likely a detection error than a real face
+    window.LAST_OUTLIERS = OM.KEYS.filter(k => Math.abs(zf(m[k], sg(CAL[k], gender))) > 5);
 
     const cat = arr => arr.reduce((s, v) => s + v, 0) / Math.sqrt(arr.length);
     const female = gender === 'female';
-    const zSym = clampN(-zf(asym, CAL.asym), -3, 2);
-    const zProp = cat([typ(midLower, sg(CAL.midLower, gender)), typ(icdFace, CAL.icdFace)]);
-    const zEye = cat([up(tilt, CAL.tilt, 1.2), up(open, CAL.open, 1.0), typ(gap, CAL.gap)]);
-    const zJaw = female ? down(jaw, CAL.jaw, 1.0) : up(jaw, CAL.jaw, 1.0);
-    const zFeat = cat([typ(icdNose, sg(CAL.icdNose, gender)), typ(lipRatio, CAL.lipRatio), typ(mouthNose, CAL.mouthNose)]);
-    const zSkin = cat([down(sk.tex, CAL.tex, 1.5), down(sk.blotch, CAL.blotch, 1.5), down(sk.red, CAL.red, 1.5)]);
+    const zSym = clampN(-zf(m.asym, CAL.asym), -3, 2);
+    const zProp = cat([typ(m.midLower, sg(CAL.midLower, gender)), typ(m.icdFace, CAL.icdFace)]);
+    const zEye = cat([up(m.tilt, CAL.tilt, 1.2), up(m.open, CAL.open, 1.0), typ(m.gap, CAL.gap)]);
+    const zJaw = female ? down(m.jaw, CAL.jaw, 1.0) : up(m.jaw, CAL.jaw, 1.0);
+    const zFeat = cat([typ(m.icdNose, sg(CAL.icdNose, gender)), typ(m.lipRatio, CAL.lipRatio), typ(m.mouthNose, CAL.mouthNose)]);
+    const zSkin = cat([down(m.tex, CAL.tex, 1.5), down(m.blotch, CAL.blotch, 1.5), down(m.red, CAL.red, 1.5)]);
 
     const defs = [
       { key: 'sym', name: 'Symmetry', weight: 0.22, z: zSym,
-        raw: 'asymmetry ' + asym.toFixed(4),
+        raw: 'asymmetry ' + m.asym.toFixed(4),
         range: 'Typical asymmetry: ' + rng(CAL.asym, 3) + '. Lower is better, and head angle changes it.' },
       { key: 'prop', name: 'Proportions', weight: 0.15, z: zProp,
-        raw: 'mid/lower ' + midLower.toFixed(3) + ', eye spacing/face width ' + icdFace.toFixed(3),
+        raw: 'mid/lower ' + m.midLower.toFixed(3) + ', eye spacing/face width ' + m.icdFace.toFixed(3),
         range: 'Typical middle/lower third: ' + rng(CAL.midLower, 2, gender) + '. Eye spacing: ' + rng(CAL.icdFace, 3) + ' of face width. Closer to typical scores higher.' },
       { key: 'eye', name: 'Eyes', weight: 0.17, z: zEye,
-        raw: 'tilt ' + tilt.toFixed(2) + '°, openness ' + open.toFixed(3) + ', gap ' + gap.toFixed(3),
+        raw: 'tilt ' + m.tilt.toFixed(2) + '°, openness ' + m.open.toFixed(3) + ', gap ' + m.gap.toFixed(3),
         range: 'Typical tilt: ' + rng(CAL.tilt, 1) + '° and openness ' + rng(CAL.open, 2) + '. A higher tilt and rounder eyes score higher up to the top of that range. Eye gap closer to ' + rng(CAL.gap, 2) + ' is better.' },
       { key: 'jaw', name: 'Jaw', weight: 0.14, z: zJaw,
-        raw: 'jaw/face width ' + jaw.toFixed(3),
+        raw: 'jaw/face width ' + m.jaw.toFixed(3),
         range: 'Typical jaw width: ' + rng(CAL.jaw, 2) + ' of face width. ' +
           (female ? 'A narrower jaw scores higher for women.' : 'A wider jaw scores higher for men.') +
           ' The real jaw angle needs a side photo.' },
       { key: 'feat', name: 'Nose & lips', weight: 0.14, z: zFeat,
-        raw: 'eye gap/nose ' + icdNose.toFixed(3) + ', lips ' + lipRatio.toFixed(3) + ', mouth/nose ' + mouthNose.toFixed(3),
+        raw: 'eye gap/nose ' + m.icdNose.toFixed(3) + ', lips ' + m.lipRatio.toFixed(3) + ', mouth/nose ' + m.mouthNose.toFixed(3),
         range: 'Typical eye gap/nose width: ' + rng(CAL.icdNose, 2, gender) + '. Upper/lower lip: ' + rng(CAL.lipRatio, 2) + '. Mouth/nose: ' + rng(CAL.mouthNose, 2) + '. Closer to typical scores higher.' },
       { key: 'skin', name: 'Skin', weight: 0.18, z: zSkin,
-        raw: 'texture ' + sk.tex.toFixed(2) + ', blotchiness ' + sk.blotch.toFixed(3) + ', redness ' + sk.red.toFixed(2),
+        raw: 'texture ' + m.tex.toFixed(2) + ', blotchiness ' + m.blotch.toFixed(3) + ', redness ' + m.red.toFixed(2),
         range: 'Smoother, more even skin scores higher. Skin tone is never scored. Shine, shadows and filters change this result.' }
     ];
     const norm = Math.sqrt(defs.reduce((s, d) => s + d.weight * d.weight, 0));
@@ -187,10 +133,9 @@
       name: d.name, score: toScore(d.z), raw: d.raw, range: d.range, weight: d.weight,
       tip: tipFor(d.key, toScore(d.z), gender)
     }));
-    return { cats: cats, overall: toScore(zAll), z: zAll, shape: faceShape(face, w, h, gender), metrics: metrics };
+    return { cats: cats, overall: toScore(zAll), z: zAll, shape: faceShape(face, w, h, gender), metrics: m };
   };
 
-  // tips use "good" for 6.5 and above on the new scale
   const baseTip = window.tipFor;
   window.tipFor = function (key, score, gender) {
     return baseTip(key, score >= 6.5 ? 9 : 5, gender);
@@ -238,7 +183,19 @@
     return c;
   };
 
-  // ---------- mesh on the result photo (same cover mapping as the photo) ----------
+  // extra photo-quality notes: low resolution and unusual measurements
+  const basePQ = window.photoQuality;
+  window.photoQuality = function (img, face) {
+    const q = basePQ(img, face);
+    const fw = Math.abs(face[454].x - face[234].x) * img.naturalWidth;
+    if (fw < 180) q.notes.push('Low resolution (the face is only ' + Math.round(fw) + ' px wide). Move closer or use a sharper photo.');
+    if (window.LAST_OUTLIERS && window.LAST_OUTLIERS.length) {
+      q.notes.push('Some measurements look unusual (' + window.LAST_OUTLIERS.join(', ') + '). Retake straight-on in good light.');
+    }
+    return q;
+  };
+
+  // ---------- mesh on the result photo ----------
   function drawResultMesh() {
     if (!last || !last.face || !window.FACE_TESS) return;
     const wrap = $('wrap'), img = $('frame');
@@ -261,17 +218,61 @@
     });
     x.stroke();
   }
+
+  // ---------- retake + download buttons ----------
+  const dlBtn = document.createElement('button');
+  dlBtn.id = 'dlBtn'; dlBtn.hidden = true; dlBtn.textContent = 'Download report';
+  const retakeBtn = document.createElement('button');
+  retakeBtn.id = 'retakeBtn'; retakeBtn.hidden = true; retakeBtn.textContent = 'Retake scan';
+  (($('shareBtn') || $('reportBtn'))).insertAdjacentElement('afterend', dlBtn);
+  dlBtn.insertAdjacentElement('afterend', retakeBtn);
+
   const baseRender = window.render;
   window.render = function () {
     baseRender();
     try { drawResultMesh(); } catch (e) { console.error(e); }
+    dlBtn.hidden = false;
+    retakeBtn.hidden = false;
   };
 
   $('picker').addEventListener('change', () => {
     window.CUR_SRC = window.NEXT_SRC || 'upload';
     window.NEXT_SRC = null;
     if (window.CUR_SRC !== 'camera') window.BURST_N = 1;
+    dlBtn.hidden = true;
+    retakeBtn.hidden = true;
   });
+
+  function sourceText() {
+    return window.CUR_SRC === 'camera'
+      ? 'Live camera, median of ' + (window.BURST_N || 1) + ' frames.'
+      : 'Uploaded photo, one frame. The live camera gives more consistent scores.';
+  }
+  function reportFileHTML(r) {
+    const z = r.z, psl = clampN(4 + z, 0, 8), pct = cdf(z) * 100;
+    const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    const rows = r.cats.map(c => '<tr><td>' + esc(c.name) + '</td><td><b>' + c.score.toFixed(1) + '</b>/10</td><td>' +
+      esc(c.tip) + '<br><small>' + esc(c.range) + '</small></td></tr>').join('');
+    return '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
+      '<title>Orify scan report</title><style>body{font-family:system-ui,sans-serif;max-width:720px;margin:24px auto;padding:0 16px;color:#111;line-height:1.5}' +
+      'table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid #ddd;padding:8px;text-align:left;vertical-align:top}small{color:#555}.big{font-size:3rem;font-weight:700}</style></head><body>' +
+      '<h1>Orify scan report</h1><p>' + esc(new Date().toLocaleDateString()) + ' · ' + esc(gender) + ' · ' + esc(sourceText()) + '</p>' +
+      '<div class="big">' + r.overall.toFixed(1) + '<small>/10</small></div>' +
+      '<p><b>' + esc(tierFor(r.overall)) + '</b> · PSL ' + psl.toFixed(1) + ' · scores higher than about ' + Math.round(pct) + '% of faces (estimate)</p>' +
+      '<p>Face shape: ' + esc(r.shape.name) + '. ' + esc(r.shape.tip) + '</p>' +
+      '<table><tr><th>Measure</th><th>Score</th><th>What it means</th></tr>' + rows + '</table>' +
+      '<p><small>' + esc(calStatus().text) + '</small></p>' +
+      '<p><small>Estimates from one photo. Scores change with angle, light and expression, and they say nothing about your worth. Your photo was not uploaded or stored.</small></p></body></html>';
+  }
+  dlBtn.onclick = () => {
+    if (!last || !last.result) return;
+    const blob = new Blob([reportFileHTML(last.result)], { type: 'text/html' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'orify-report.html';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+  };
 
   // ---------- head pose ----------
   function poseFromMatrix(m) {
@@ -290,14 +291,6 @@
       roll: Math.abs(d(Math.atan2(r10, r00))),
       total: d(Math.acos(cl((r00 + r11 + r22 - 1) / 2)))
     };
-  }
-  function yawZ(lm) {
-    const dx = Math.abs(lm[454].x - lm[234].x), dz = lm[454].z - lm[234].z;
-    return Math.abs(Math.atan2(dz, dx)) * 180 / Math.PI;
-  }
-  function rollOf(lm, vw, vh) {
-    const a = lm.length > 473 ? lm[468] : lm[33], b = lm.length > 473 ? lm[473] : lm[263];
-    return Math.atan2((b.y - a.y) * vh, (b.x - a.x) * vw) * 180 / Math.PI;
   }
 
   const sm = document.createElement('canvas');
@@ -334,7 +327,7 @@
     const faceW = Math.abs(lm[454].x - lm[234].x);
     const cx = (lm[454].x + lm[234].x) / 2;
     const cy = (lm[10].y + lm[152].y) / 2;
-    const yaw = yawZ(lm), turn = headTurn(lm), roll = Math.abs(rollOf(lm, vw, vh));
+    const yaw = OM.yawZ(lm), turn = OM.headTurn(lm), roll = Math.abs(OM.rollOf(lm, vw, vh));
     const P = poseFromMatrix(res.mat);
     const pitch = P ? P.pitch : 0;
     let text = 'Perfect. Hold still.', ok = false;
@@ -375,45 +368,74 @@
 
   // ---------- live camera ----------
   const HOLD_MS = 1500;
+  function camError(e) {
+    const n = e && e.name;
+    if (window.isSecureContext === false) return 'The camera only works on a secure (https) page.';
+    if (n === 'NotAllowedError' || n === 'SecurityError') return 'Camera permission was denied. Allow camera access in your browser settings, then try again.';
+    if (n === 'NotFoundError' || n === 'OverconstrainedError') return 'No camera was found on this device. Use Start Scan to pick a photo instead.';
+    if (n === 'NotReadableError' || n === 'AbortError') return 'The camera is being used by another app. Close it and try again.';
+    return 'The camera could not start. Use Start Scan to pick a photo instead.';
+  }
+  async function getStream() {
+    try {
+      return await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 960 }, height: { ideal: 720 } }, audio: false });
+    } catch (e) {
+      if (e && (e.name === 'OverconstrainedError' || e.name === 'NotFoundError')) {
+        return await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      }
+      throw e;
+    }
+  }
+
   async function openLive() {
+    if ($('liveOverlay')) return;
     const o = document.createElement('div');
     o.className = 'overlay';
+    o.id = 'liveOverlay';
     o.innerHTML = '<div class="card3 wide"><div class="camwrap bad" id="camBox"><video id="camVid" autoplay playsinline muted></video><canvas id="liveCv"></canvas></div>' +
+      '<div class="hold"><div id="holdBar"></div></div>' +
       '<p id="camMsg" style="color:#9ca3af">Starting camera...</p>' +
+      '<p class="tips">Phone at eye level, arm\'s length. Face a window. Neutral face, hair off your forehead, no glasses.</p>' +
       '<button id="camShot">Capture now</button><button id="camClose" class="ghost">Cancel</button></div>';
     document.body.appendChild(o);
     let stream = null, alive = true, raf = 0, done = false;
+    const onHide = () => { if (document.hidden) stop(); };
     const stop = () => {
       alive = false;
       cancelAnimationFrame(raf);
+      document.removeEventListener('visibilitychange', onHide);
       if (stream) stream.getTracks().forEach(t => t.stop());
       o.remove();
     };
+    document.addEventListener('visibilitychange', onHide);
     $('camClose').onclick = stop;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 960 }, height: { ideal: 720 } }, audio: false });
+      stream = await getStream();
     } catch (e) {
       const m = $('camMsg');
-      if (m) m.textContent = 'Camera is blocked or not available. Allow camera access, or use Start Scan to pick a photo.';
+      if (m) m.textContent = camError(e);
       return;
     }
     if (!alive) { stream.getTracks().forEach(t => t.stop()); return; }
-    const vid = $('camVid'), cv = $('liveCv'), box = $('camBox'), msg = $('camMsg'), shot = $('camShot');
+    const vid = $('camVid'), cv = $('liveCv'), box = $('camBox'), msg = $('camMsg'), shot = $('camShot'), bar = $('holdBar');
     vid.srcObject = stream;
     msg.textContent = 'Loading face scanner...';
     try { await window.startLive(); } catch (e) {
-      if (alive) msg.textContent = 'Face scanner failed to load. Check your internet and try again.';
+      console.error(e);
+      if (alive) msg.textContent = 'The face scanner could not load. Check your internet connection and try again.';
       return;
     }
     if (!alive) return;
 
     const samples = [];
-    let okFrames = 0, holdStart = 0, lastTs = 0, n = 0, lightNote = '';
+    let okFrames = 0, holdStart = 0, lastTs = 0, lastDet = 0, avgMs = 20, n = 0, detN = 0, lightNote = '', lastRes = null, lastChk = null;
+    const gapMs = () => (avgMs > 45 ? 70 : avgMs > 28 ? 35 : 0);
     const setState = (ok, text) => {
       box.className = 'camwrap ' + (ok ? 'ok' : 'bad');
       msg.textContent = text;
       shot.className = ok ? 'go' : '';
     };
+    const setBar = p => { bar.style.width = clampN(p, 0, 100) + '%'; };
 
     function capture() {
       if (done) return;
@@ -423,8 +445,8 @@
       const c = document.createElement('canvas');
       c.width = vw; c.height = vh;
       c.getContext('2d').drawImage(vid, 0, 0, vw, vh);
-      const med = samples.length >= 5 ? medianFace(samples) : null;
-      const used = samples.length;
+      const kept = trimSamples(samples);
+      const med = kept.length >= 5 ? medianFace(kept) : null;
       c.toBlob(blob => {
         if (!blob) { done = false; return; }
         const file = new File([blob], 'camera.jpg', { type: 'image/jpeg' });
@@ -433,7 +455,7 @@
         const pk = $('picker');
         pk.files = dt.files;
         window.FACE_OVERRIDE = med;
-        window.BURST_N = med ? used : 1;
+        window.BURST_N = med ? kept.length : 1;
         window.NEXT_SRC = 'camera';
         stop();
         pk.dispatchEvent(new Event('change'));
@@ -448,33 +470,50 @@
         if (cv.width !== vw || cv.height !== vh) { cv.width = vw; cv.height = vh; }
         const x = cv.getContext('2d');
         const ts = performance.now();
-        const res = ts > lastTs ? window.detectLive(vid, ts) : null;
+        let fresh = false, res = lastRes;
+        // slow phones: detect less often and reuse the last result in between
+        if (ts > lastTs && ts - lastDet >= gapMs()) {
+          const t0 = performance.now();
+          res = window.detectLive(vid, ts);
+          avgMs = avgMs * 0.9 + (performance.now() - t0) * 0.1;
+          lastDet = ts; lastRes = res; fresh = true;
+        }
         lastTs = ts;
         x.drawImage(vid, 0, 0, vw, vh);
         n++;
         if (!res) {
-          okFrames = 0; holdStart = 0; samples.length = 0;
-          setState(false, 'No face found. Face the camera in good light.');
+          if (fresh) {
+            okFrames = 0; holdStart = 0; samples.length = 0; lastChk = null; setBar(0);
+            setState(false, 'No face found. Face the camera in good light.');
+          }
         } else {
           const lm = res.lm;
-          if (n % 6 === 0) lightNote = lightCheck(vid, lm, vw, vh);
-          const chk = alignCheck(res, vw, vh, lightNote);
-          drawMesh(x, lm, vw, vh, chk.ok);
-          if (chk.ok) {
-            okFrames++;
-            samples.push(lm.map(p => ({ x: p.x, y: p.y, z: p.z })));
-            if (samples.length > 24) samples.shift();
-            if (okFrames >= 6) {
-              if (!holdStart) holdStart = ts;
-              const left = HOLD_MS - (ts - holdStart);
-              if (left <= 0 && samples.length >= 8) { capture(); return; }
-              setState(true, 'Hold still... ' + Math.max(1, Math.ceil(left / 500)));
+          if (fresh) {
+            detN++;
+            if (detN % 6 === 0) lightNote = lightCheck(vid, lm, vw, vh);
+            lastChk = alignCheck(res, vw, vh, lightNote);
+          }
+          const chk = lastChk;
+          if (chk) drawMesh(x, lm, vw, vh, chk.ok);
+          if (fresh && chk) {
+            if (chk.ok) {
+              okFrames++;
+              samples.push(snap(lm));
+              if (samples.length > 24) samples.shift();
+              if (okFrames >= 6) {
+                if (!holdStart) holdStart = ts;
+                const left = HOLD_MS - (ts - holdStart);
+                setBar((HOLD_MS - left) / HOLD_MS * 100);
+                if (left <= 0 && samples.length >= 8) { capture(); return; }
+                setState(true, 'Hold still... ' + Math.max(1, Math.ceil(left / 500)));
+              } else {
+                setBar(0);
+                setState(true, 'Good. Hold still...');
+              }
             } else {
-              setState(true, 'Good. Hold still...');
+              okFrames = 0; holdStart = 0; samples.length = 0; setBar(0);
+              setState(false, chk.text);
             }
-          } else {
-            okFrames = 0; holdStart = 0; samples.length = 0;
-            setState(false, chk.text);
           }
         }
       }
@@ -486,8 +525,21 @@
   if (oldCam) {
     const nb = oldCam.cloneNode(true);
     oldCam.replaceWith(nb);
-    nb.addEventListener('click', openLive);
+    nb.addEventListener('click', () => { if (window.warmFace) window.warmFace(); openLive(); });
   }
+  retakeBtn.onclick = () => { if (window.warmFace) window.warmFace(); openLive(); };
+  // start loading the face model on the first tap, not when the page opens
+  $('scanBtn').addEventListener('click', () => { if (window.warmFace) window.warmFace(); }, { once: true });
+
+  // ---------- report extras ----------
+  const GLOSSARY = '<div class="cat"><div class="top"><span>What the numbers mean</span></div><div class="tip">' +
+    '<b>Symmetry</b>: how evenly the left and right sides of the face match. Head angle changes it. ' +
+    '<b>Proportions</b>: the balance of the middle and lower face, and the spacing of the eyes. ' +
+    '<b>Eyes</b>: canthal tilt (how far the outer corner sits above the inner corner), how open the eyes are, and the gap between them. ' +
+    '<b>Jaw</b>: jaw width compared with face width. ' +
+    '<b>Nose &amp; lips</b>: nose width against eye gap, the upper/lower lip ratio, and mouth width against nose width. ' +
+    '<b>Skin</b>: texture, blotchiness and redness of cheek and forehead patches. Skin tone is never scored. ' +
+    '<b>PSL</b>: a looksmaxing-community scale where about 4 is average.</div></div>';
 
   // ---------- calibration collector (?dev&cal) ----------
   const CALMODE = /[?&]dev/.test(location.search) && /[?&]cal/.test(location.search);
@@ -519,11 +571,13 @@
       'Most facial ratios are similar in men and women, so the male/female choice only changes the nose and middle/lower-third ranges.',
       'Scores are percentile-style: 5 is an average face and 8 or more is rare. The male/female choice changes the ranges for the nose, the thirds and the jaw. Where research is mixed (for example jaw width and eye shape), scoring follows common looksmaxing ideals, which are cultural preferences, not facts. Hair, expression and bone detail cannot be measured from one photo.'
     );
-    const src = window.CUR_SRC === 'camera'
-      ? 'Live camera, median of ' + (window.BURST_N || 1) + ' frames.'
-      : 'Uploaded photo, one frame. The live camera gives more consistent scores.';
-    const head = '<div class="cat"><div class="top"><span>Scan source</span></div><div class="tip">' + src +
-      (DEV ? ' Calibration: ' + CAL.version + '.' : '') + '</div></div>';
+    html = html.indexOf('<div class="cat sources">') >= 0
+      ? html.replace('<div class="cat sources">', GLOSSARY + '<div class="cat sources">')
+      : html + GLOSSARY;
+    const cs = calStatus();
+    const head = '<div class="cat"><div class="top"><span>Scan source</span></div><div class="tip">' + sourceText() + '</div></div>' +
+      '<div class="cat"><div class="top"><span>Score calibration</span><b>' + cs.level + '</b></div><div class="tip">' + cs.text +
+      (DEV && CAL.version ? ' Version: ' + CAL.version + '.' : '') + '</div></div>';
     return head + html + (CALMODE ? calHTML(r, notes) : '');
   };
   $('details').addEventListener('click', e => {
@@ -535,4 +589,6 @@
       e.target.textContent = 'Cleared';
     }
   });
+
+  window.__t = window.__TEST__ ? { poseFromMatrix, medianFace, trimSamples, snap, median, cdf, typ, up, down, toScore, alignCheck, lightCheck, openLive, camError, reportFileHTML, calStatus } : undefined;
 })();

@@ -1,4 +1,4 @@
-// measure.js - the same measurements the Orify scanner uses (copied from v4.js),
+// measure.js - the measurements the Orify scanner uses, shared with the calibration runner,
 // plus the statistics helpers used by calibrate.html. Pure functions, no page needed.
 const OM = (function () {
   const KEYS = ['asym', 'tilt', 'open', 'gap', 'jaw', 'midLower', 'icdFace', 'icdNose', 'lipRatio', 'mouthNose', 'tex', 'blotch', 'red'];
@@ -68,14 +68,18 @@ const OM = (function () {
     });
     return total / pairs.length;
   }
+  // Skin patches are measured on a copy scaled so the face is at most 320 px wide.
+  // That makes texture numbers comparable between a 480p webcam and a 12 MP photo.
   function skinMetrics(img, face, mk) {
-    const scale = Math.min(1, 800 / Math.max(img.naturalWidth, img.naturalHeight));
-    const w = Math.round(img.naturalWidth * scale), h = Math.round(img.naturalHeight * scale);
+    mk = mk || (() => document.createElement('canvas'));
+    const faceWpx = Math.abs(face[454].x - face[234].x) * img.naturalWidth;
+    const scale = Math.min(1, 320 / Math.max(1, faceWpx));
+    const w = Math.max(1, Math.round(img.naturalWidth * scale)), h = Math.max(1, Math.round(img.naturalHeight * scale));
     const c = mk();
     c.width = w; c.height = h;
     const ctx = c.getContext('2d', { willReadFrequently: true });
     ctx.drawImage(img, 0, 0, w, h);
-    const faceW = Math.abs(face[454].x - face[234].x) * w;
+    const faceW = faceWpx * scale;
     const half = Math.max(10, Math.round(faceW * 0.06)), size = half * 2;
     if (w < size || h < size) return null;
     function patch(idx) {
@@ -114,9 +118,8 @@ const OM = (function () {
     return { tex: mm('tex'), blotch: mm('blotch'), red: mm('red') };
   }
 
-  // returns the 13 metrics, or null when the skin patches cannot be read
-  function measure(face, img, mk) {
-    mk = mk || (() => document.createElement('canvas'));
+  // the 10 shape measurements (no pixels needed)
+  function measureGeo(face, img) {
     const w = img.naturalWidth, h = img.naturalHeight;
     const L = levelGeo(face, w, h), G = geo(face, w, h);
     const tiltOf = (inner, outer) => {
@@ -134,11 +137,16 @@ const OM = (function () {
     const icdNose = G.d(133, 362) / nose;
     const lipRatio = G.d(0, 13) / Math.max(1, G.d(14, 17));
     const mouthNose = G.d(61, 291) / nose;
-    const asym = asymmetry(face, w, h);
+    return { asym: asymmetry(face, w, h), tilt: tilt, open: open, gap: gap, jaw: jaw, midLower: midLower,
+      icdFace: icdFace, icdNose: icdNose, lipRatio: lipRatio, mouthNose: mouthNose };
+  }
+
+  // all 13 metrics, or null when the skin patches cannot be read
+  function measure(face, img, mk) {
     const sk = skinMetrics(img, face, mk);
     if (!sk) return null;
-    return { asym: asym, tilt: tilt, open: open, gap: gap, jaw: jaw, midLower: midLower, icdFace: icdFace,
-      icdNose: icdNose, lipRatio: lipRatio, mouthNose: mouthNose, tex: sk.tex, blotch: sk.blotch, red: sk.red };
+    const g = measureGeo(face, img);
+    return Object.assign(g, { tex: sk.tex, blotch: sk.blotch, red: sk.red });
   }
 
   // ---------- statistics ----------
@@ -172,12 +180,20 @@ const OM = (function () {
       n: a.n + b.n
     };
   }
-  function calText(sm, sf, label) {
+  function calText(sm, sf, label, nm, nf) {
     const f = (k, v) => +v.toFixed(DEC[k]);
     const one = k => { const p = pool(sm[k], sf[k]); return '{ mu: ' + f(k, p.mu) + ', sd: ' + f(k, p.sd) + ' }'; };
     const two = k => '{ male: { mu: ' + f(k, sm[k].mu) + ', sd: ' + f(k, sm[k].sd) + ' }, female: { mu: ' + f(k, sf[k].mu) + ', sd: ' + f(k, sf[k].sd) + ' } }';
     const lines = KEYS.map(k => '  ' + k + ': ' + (SEXKEYS.indexOf(k) >= 0 ? two(k) : one(k)));
-    return '// cal.js - mu = typical value, sd = normal spread. Made by the calibration runner.\nconst CAL = {\n  version: \'' + label + '\',\n' + lines.join(',\n') + '\n};\n';
+    const nLine = (typeof nm === 'number' && typeof nf === 'number') ? '  n: { male: ' + nm + ', female: ' + nf + ' },\n' : '';
+    return '// cal.js - mu = typical value, sd = normal spread. Made by the calibration runner.\nconst CAL = {\n  version: \'' + label + '\',\n' + nLine + lines.join(',\n') + '\n};\n';
+  }
+  // how much to trust a calibration, from the number of faces of the smaller group
+  function reliability(nm, nf) {
+    const n = Math.min(nm || 0, nf || 0);
+    if (n >= 100) return { level: 'High', text: 'High: 100 or more faces of each sex.' };
+    if (n >= 30) return { level: 'Medium', text: 'Medium: 30 to 99 faces of each sex. More faces will make it steadier.' };
+    return { level: 'Low', text: 'Low: fewer than 30 faces of one sex. Treat the numbers as rough.' };
   }
   function pearson(x, y) {
     const n = x.length;
@@ -220,6 +236,6 @@ const OM = (function () {
     }));
   }
 
-  return { KEYS: KEYS, SEXKEYS: SEXKEYS, measure: measure, headTurn: headTurn, yawZ: yawZ, rollOf: rollOf,
+  return { KEYS: KEYS, SEXKEYS: SEXKEYS, measure: measure, measureGeo: measureGeo, measureSkin: (face, img, mk) => skinMetrics(img, face, mk), reliability: reliability, headTurn: headTurn, yawZ: yawZ, rollOf: rollOf,
     trimStats: trimStats, statsOf: statsOf, pool: pool, calText: calText, pearson: pearson, validate: validate, mean: mean, sampleSd: sampleSd };
 })();
