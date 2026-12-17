@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Orify calibration runner</title>
+  <style>
+    [hidden] { display: none !important; }
+    body { margin: 0; background: #0a0a0f; color: #d1d5db; font-family: system-ui, sans-serif; line-height: 1.6; padding: 20px; }
+    main { max-width: 760px; margin: 0 auto; }
+    h1, h2 { color: #fff; }
+    .card { background: #14141c; border: 1px solid #26262f; border-radius: 16px; padding: 18px; margin: 16px 0; }
+    label { display: block; margin: 12px 0 4px; color: #fff; }
+    input[type=file], select { width: 100%; box-sizing: border-box; padding: 10px; border-radius: 10px; border: 1px solid #333344; background: #0a0a0f; color: #fff; }
+    button { padding: 12px 24px; border: none; border-radius: 999px; background: #8b5cf6; color: #fff; font-size: 1rem; cursor: pointer; margin-top: 14px; }
+    button:disabled { opacity: 0.5; cursor: default; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+    th, td { text-align: left; padding: 6px; border-bottom: 1px solid #26262f; }
+    textarea { width: 100%; box-sizing: border-box; height: 300px; background: #0a0a0f; color: #d1d5db; border: 1px solid #333344; border-radius: 10px; padding: 10px; font-family: monospace; font-size: 0.85rem; }
+    .small { font-size: 0.85rem; color: #9ca3af; }
+    .warn { color: #fbbf24; }
+    .good { color: #22d3ee; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Orify calibration runner</h1>
+  <p>Measures many photos on this computer and builds a new <b>cal.js</b> from real faces. Photos are never uploaded. Use only photos you have the right to use: volunteers who agreed, or a dataset whose license allows your use.</p>
+
+  <div class="card">
+    <label for="fM">Male photos (select many)</label>
+    <input type="file" id="fM" accept="image/*" multiple>
+    <label for="fF">Female photos (select many)</label>
+    <input type="file" id="fF" accept="image/*" multiple>
+    <label for="fR">Optional: ratings CSV (two columns: filename,rating)</label>
+    <input type="file" id="fR" accept=".csv,text/csv,text/plain">
+    <label for="strict">Head pose filter</label>
+    <select id="strict">
+      <option value="strict">Same as the live camera (recommended)</option>
+      <option value="relaxed">Relaxed (for lab photos with slight turns)</option>
+    </select>
+    <button id="run">Run</button>
+    <div id="prog" class="small"></div>
+  </div>
+
+  <div id="out"></div>
+</main>
+
+<script src="measure.js"></script>
+<script type="module">
+import { FaceLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/+esm";
+
+const $ = id => document.getElementById(id);
+const MODEL = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
+let landmarker = null;
+
+async function getLandmarker() {
+  if (landmarker) return landmarker;
+  const fileset = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+  landmarker = await FaceLandmarker.createFromOptions(fileset, {
+    baseOptions: { modelAssetPath: MODEL },
+    runningMode: "IMAGE",
+    numFaces: 1
+  });
+  return landmarker;
+}
+
+async function readRatings(file) {
+  const map = new Map();
+  if (!file) return map;
+  const text = await file.text();
+  text.split(/\r?\n/).forEach(line => {
+    const parts = line.split(',');
+    if (parts.length < 2) return;
+    const name = parts[0].trim().replace(/^"|"$/g, '').toLowerCase();
+    const val = parseFloat(parts[1]);
+    if (name && isFinite(val)) map.set(name, val);
+  });
+  return map;
+}
+const stripExt = n => n.replace(/\.[^.]+$/, '');
+function rateFor(map, fname) {
+  if (!map.size) return undefined;
+  const k = fname.toLowerCase();
+  if (map.has(k)) return map.get(k);
+  const b = stripExt(k);
+  if (map.has(b)) return map.get(b);
+  for (const [key, v] of map) { if (stripExt(key) === b) return v; }
+  return undefined;
+}
+
+async function processFiles(files, lm, label, ratings, lim) {
+  const rows = [];
+  const skipped = { noFace: 0, pose: 0, bad: 0 };
+  let i = 0;
+  for (const file of files) {
+    i++;
+    $('prog').textContent = label + ': ' + i + ' of ' + files.length;
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.src = url;
+    try { await img.decode(); } catch (e) { skipped.bad++; URL.revokeObjectURL(url); continue; }
+    let res = null;
+    try { res = lm.detect(img); } catch (e) { res = null; }
+    if (!res || !res.faceLandmarks || !res.faceLandmarks.length) { skipped.noFace++; URL.revokeObjectURL(url); continue; }
+    const face = res.faceLandmarks[0];
+    const w = img.naturalWidth, h = img.naturalHeight;
+    if (OM.yawZ(face) > lim.yaw || OM.headTurn(face) > lim.turn || Math.abs(OM.rollOf(face, w, h)) > lim.roll) {
+      skipped.pose++; URL.revokeObjectURL(url); continue;
+    }
+    const m = OM.measure(face, img);
+    URL.revokeObjectURL(url);
+    if (!m) { skipped.bad++; continue; }
+    rows.push({ name: file.name, m: m, rating: rateFor(ratings, file.name) });
+    if (i % 4 === 0) await new Promise(r => setTimeout(r, 0));
+  }
+  return { rows: rows, skipped: skipped };
+}
+
+function fmt(v, d) { return isFinite(v) ? v.toFixed(d) : '-'; }
+
+function show(M, F, stM, stF, ratings) {
+  const out = $('out');
+  const enough = M.rows.length >= 20 && F.rows.length >= 20;
+  let h = '<div class="card"><h2>Photos used</h2>' +
+    '<p>Male: <b>' + M.rows.length + '</b> used of ' + (M.rows.length + M.skipped.noFace + M.skipped.pose + M.skipped.bad) +
+    ' (no face ' + M.skipped.noFace + ', head turned ' + M.skipped.pose + ', unreadable ' + M.skipped.bad + ')<br>' +
+    'Female: <b>' + F.rows.length + '</b> used of ' + (F.rows.length + F.skipped.noFace + F.skipped.pose + F.skipped.bad) +
+    ' (no face ' + F.skipped.noFace + ', head turned ' + F.skipped.pose + ', unreadable ' + F.skipped.bad + ')</p>' +
+    (enough ? '' : '<p class="warn">You need at least 20 usable photos of each sex (100 or more of each is much better) to build a cal.js.</p>') + '</div>';
+
+  h += '<div class="card"><h2>Measured values</h2><table><tr><th>Metric</th><th>Male mean (sd)</th><th>Female mean (sd)</th><th>Both</th></tr>';
+  OM.KEYS.forEach(k => {
+    const p = OM.pool(stM[k], stF[k]);
+    h += '<tr><td>' + k + '</td><td>' + fmt(stM[k].mu, 4) + ' (' + fmt(stM[k].sd, 4) + ')</td><td>' +
+      fmt(stF[k].mu, 4) + ' (' + fmt(stF[k].sd, 4) + ')</td><td>' + fmt(p.mu, 4) + ' (' + fmt(p.sd, 4) + ')</td></tr>';
+  });
+  h += '</table></div>';
+
+  if (enough) {
+    const label = 'calibrated-' + new Date().toISOString().slice(0, 10) + '-n' + (M.rows.length + F.rows.length);
+    h += '<div class="card"><h2>New cal.js</h2><p class="small">Replace everything in your cal.js with this text, save, and refresh the scanner.</p>' +
+      '<textarea id="calOut" readonly>' + OM.calText(stM, stF, label) + '</textarea>' +
+      '<button id="copyCal">Copy</button></div>';
+  }
+
+  if (ratings.size) {
+    const v = OM.validate({ male: M.rows, female: F.rows });
+    const n = v.length ? v[0].n : 0;
+    h += '<div class="card"><h2>Which measurements match the ratings?</h2>' +
+      '<p class="small">Faces with a rating: ' + n + '. Values and ratings are compared within each sex. "Value" = does a higher number go with a higher rating. "Distance from typical" = does being further from the average go with a lower (negative) or higher (positive) rating. With about 100 faces, a number beyond about +0.2 or -0.2 is probably real, and near 0 means no link in this set.</p>' +
+      (n < 30 ? '<p class="warn">Only ' + n + ' rated faces matched. Check that the filenames in the CSV match your photo filenames.</p>' : '') +
+      '<table><tr><th>Metric</th><th>Value</th><th>Distance from typical</th></tr>';
+    v.forEach(r => {
+      const hot = x => (isFinite(x) && Math.abs(x) >= 0.2) ? ' class="good"' : '';
+      h += '<tr><td>' + r.key + '</td><td' + hot(r.rValue) + '>' + fmt(r.rValue, 2) + '</td><td' + hot(r.rDeviation) + '>' + fmt(r.rDeviation, 2) + '</td></tr>';
+    });
+    h += '</table></div>';
+  }
+  out.innerHTML = h;
+  const cb = $('copyCal');
+  if (cb) cb.onclick = () => { navigator.clipboard.writeText($('calOut').value).then(() => { cb.textContent = 'Copied'; }); };
+}
+
+$('run').onclick = async () => {
+  const fm = Array.from($('fM').files), ff = Array.from($('fF').files);
+  if (!fm.length || !ff.length) { $('prog').textContent = 'Choose male photos and female photos first.'; return; }
+  const btn = $('run');
+  btn.disabled = true;
+  $('out').innerHTML = '';
+  const lim = $('strict').value === 'strict' ? { yaw: 7, turn: 0.09, roll: 5 } : { yaw: 12, turn: 0.14, roll: 8 };
+  try {
+    $('prog').textContent = 'Loading face scanner...';
+    const lm = await getLandmarker();
+    const ratings = await readRatings($('fR').files[0]);
+    const M = await processFiles(fm, lm, 'Male', ratings, lim);
+    const F = await processFiles(ff, lm, 'Female', ratings, lim);
+    if (!M.rows.length || !F.rows.length) {
+      $('prog').textContent = 'No usable photos in one of the groups. Try the Relaxed pose filter.';
+    } else {
+      $('prog').textContent = 'Done.';
+      show(M, F, OM.statsOf(M.rows), OM.statsOf(F.rows), ratings);
+    }
+  } catch (e) {
+    console.error(e);
+    $('prog').textContent = 'Something went wrong: ' + e.message;
+  }
+  btn.disabled = false;
+};
+</script>
+</body>
+</html>
