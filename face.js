@@ -86,17 +86,52 @@ function bboxOf(f) {
   }
   return { x0: x0, x1: x1, y0: y0, y1: y1 };
 }
+// grey border around the picture, for photos where the face fills the whole frame
+function padCanvas(big, frac) {
+  const px = Math.round(big.width * frac), py = Math.round(big.height * frac);
+  const c = document.createElement('canvas');
+  c.width = big.width + 2 * px;
+  c.height = big.height + 2 * py;
+  const x = c.getContext('2d');
+  x.fillStyle = '#808080';
+  x.fillRect(0, 0, c.width, c.height);
+  x.drawImage(big, px, py, big.width, big.height);
+  return { canvas: c, px: px, py: py };
+}
+// a cut-off or damaged photo file leaves the lower part of the picture blank
+function bottomBlank(c) {
+  try {
+    if (c.width < 8 || c.height < 8) return true;
+    const d = c.getContext('2d').getImageData(0, c.height - 3, c.width, 2).data;
+    let n = 0, tot = 0;
+    for (let i = 3; i < d.length; i += 4) { tot++; if (d[i] < 128) n++; }
+    return tot > 0 && n / tot > 0.6;
+  } catch (e) { return false; }
+}
+function photoIssue(kind) {
+  try { window.dispatchEvent(new CustomEvent('orify-photo-issue', { detail: kind })); } catch (e) {}
+}
 const DRIFT_KEYS = [1, 10, 33, 61, 133, 152, 234, 263, 291, 362, 454];
 
 function detectRobust(lm, src) {
   const big = toCanvas(src, 1600);
+  const W = big.width, H = big.height;
+  window.FACE_DIAG = { blank: bottomBlank(big) };
   let first = null;
   for (const side of [960, 480]) {
     const r = lm.detect(toCanvas(big, side));
     if (r.faceLandmarks.length) { first = r.faceLandmarks[0]; break; }
   }
+  if (!first) {
+    // tight crops (face fills the frame) often fail, so try again with a border around the picture
+    const pad = padCanvas(big, 0.3);
+    const Wp = pad.canvas.width, Hp = pad.canvas.height;
+    const r = lm.detect(toCanvas(pad.canvas, 960));
+    if (r.faceLandmarks.length) {
+      first = r.faceLandmarks[0].map(p => ({ x: (p.x * Wp - pad.px) / W, y: (p.y * Hp - pad.py) / H, z: p.z * (Wp / W) }));
+    }
+  }
   if (!first) return null;
-  const W = big.width, H = big.height;
   let f = first;
   for (let it = 0; it < 2; it++) {
     const b = bboxOf(f);
@@ -124,6 +159,7 @@ window.FACE_TESS = FaceLandmarker.FACE_LANDMARKS_TESSELATION;
 window.FACE_OVERRIDE = null;
 window.FACE_ERROR = '';
 window.FACE_DRIFT = null;
+window.FACE_DIAG = null;
 
 // Start downloading the model in the background (called on the first tap, not on page load).
 window.warmFace = function () { getStill().catch(() => {}); };
@@ -145,10 +181,15 @@ window.detectFace = async function (img) {
     showBanner('The face scanner could not load. Check your internet connection.');
     return null;
   }
+  const sz = srcSize(img);
+  if (!sz[0] || !sz[1]) { photoIssue('broken'); return null; }
   try {
-    return detectRobust(lm, img);
+    const f = detectRobust(lm, img);
+    if (!f && window.FACE_DIAG && window.FACE_DIAG.blank) photoIssue('broken');
+    return f;
   } catch (e) {
     console.error(e);
+    photoIssue('broken');
     return null;
   }
 };
